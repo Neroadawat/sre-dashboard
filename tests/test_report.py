@@ -1,0 +1,83 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import report
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+EP = {"name": "API", "url": "https://example.test/health", "slo_availability": 0.99, "slo_latency_ms": 1000}
+
+
+def sample(minutes_ago, ok=True, ms=200, name="API"):
+    t = NOW - timedelta(minutes=minutes_ago)
+    return {"ts": t.isoformat(), "_t": t, "name": name, "ok": ok, "status": 200 if ok else 500, "ms": ms,
+            "error": None if ok else "HTTP 500"}
+
+
+def test_percentile_nearest_rank():
+    values = list(range(1, 101))
+    assert report.percentile(values, 50) == 50
+    assert report.percentile(values, 95) == 95
+    assert report.percentile([7], 95) == 7
+    assert report.percentile([], 50) is None
+
+
+def test_availability_latency_sli_and_error_budget():
+    # 200 probes: 2 failures, 10 slow successes
+    samples = [sample(i, ms=1500 if i < 10 else 200) for i in range(198)] + [sample(500, ok=False), sample(501, ok=False)]
+    s = report.summarize(EP, samples, NOW, window_days=30)
+    assert s["samples"] == 200 and s["failures"] == 2
+    assert s["availability"] == pytest.approx(0.99)
+    assert s["latency_sli"] == pytest.approx(188 / 200)
+    assert s["allowed_failures"] == 2.0           # (1 - 0.99) * 200
+    assert s["error_budget_remaining"] == pytest.approx(0.0)  # budget fully used
+
+
+def test_budget_untouched_when_no_failures():
+    s = report.summarize(EP, [sample(i) for i in range(50)], NOW, 30)
+    assert s["error_budget_remaining"] == 1.0
+
+
+def test_failure_with_tiny_budget_counts_as_exhausted():
+    s = report.summarize(EP, [sample(0, ok=False)], NOW, 30)  # allowed = 0.01 failures
+    assert s["error_budget_remaining"] < 0
+
+
+def test_window_excludes_old_samples_and_other_endpoints():
+    samples = [sample(0), sample(60 * 24 * 40, ok=False), sample(0, ok=False, name="Other")]
+    s = report.summarize(EP, samples, NOW, 30)
+    assert s["samples"] == 1 and s["availability"] == 1.0
+
+
+def test_incident_flagged_once_at_threshold():
+    first = report.summarize(EP, [sample(60), sample(30, ok=False)], NOW, 30)
+    second = report.summarize(EP, [sample(60), sample(30, ok=False), sample(0, ok=False)], NOW, 30)
+    third = report.summarize(EP, [sample(90), sample(60, ok=False), sample(30, ok=False), sample(0, ok=False)], NOW, 30)
+    assert (first["new_incident"], second["new_incident"], third["new_incident"]) == (False, True, False)
+    assert third["consecutive_failures"] == 3
+
+
+def test_corrupt_history_lines_are_skipped(tmp_path):
+    good = {k: v for k, v in sample(0).items() if k != "_t"}
+    path = tmp_path / "h.jsonl"
+    path.write_text(json.dumps(good) + "\n{not json\n" + json.dumps({"no_ts": 1}) + "\n", encoding="utf-8")
+    samples, skipped = report.read_history(path)
+    assert len(samples) == 1 and skipped == 2
+
+
+def test_end_to_end_writes_valid_site(tmp_path):
+    endpoints = tmp_path / "endpoints.json"
+    endpoints.write_text(json.dumps({"endpoints": [dict(EP, name='<script>x</script>')]}), encoding="utf-8")
+    history = tmp_path / "h.jsonl"
+    rec = {k: v for k, v in sample(0, ok=False).items() if k != "_t"}
+    rec["name"] = "<script>x</script>"
+    rec["ts"] = datetime.now(timezone.utc).isoformat()
+    history.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    out = tmp_path / "site"
+    code = report.main(["--endpoints", str(endpoints), "--history", str(history), "--out", str(out)])
+    page = (out / "index.html").read_text(encoding="utf-8")
+    data = json.loads((out / "data.json").read_text(encoding="utf-8"))  # must be strict JSON
+    assert code == 0
+    assert "<script>x</script>" not in page and "&lt;script&gt;" in page  # names are escaped
+    assert data["endpoints"][0]["failures"] == 1

@@ -1,0 +1,46 @@
+{
+  "endpoints": [
+    {
+      "name": "ROPA API",
+      "url": "https://ropa-project.onrender.com/health",
+      "expect_json": {"status": "ok"},
+      "timeout_s": 60,
+      "slo_availability": 0.99,
+      "slo_latency_ms": 2000,
+      "note": "FastAPI on Render's free tier. The service sleeps after 15 minutes without traffic, so many probes include a cold start."
+    },
+    {
+      "name": "ROPA web",
+      "url": "https://ropa-project.vercel.app/login",
+      "timeout_s": 30,
+      "slo_availability": 0.995,
+      "slo_latency_ms": 1500,
+      "note": "Next.js frontend on Vercel."
+    },
+    {
+      "name": "TamsoodBase readiness",
+      "url": "https://tamsoodbase.vercel.app/api/readyz",
+      "expect_json": {"ready": true},
+      "timeout_s": 30,
+      "slo_availability": 0.99,
+      "slo_latency_ms": 3000,
+      "note": "Whole request path: Vercel function, Cloudflare tunnel, Docker container on EC2, then a database query."
+    },
+    {
+      "name": "TamsoodBase web",
+      "url": "https://tamsoodbase.vercel.app/",
+      "timeout_s": 30,
+      "slo_availability": 0.995,
+      "slo_latency_ms": 1500,
+      "note": "Static frontend on Vercel."
+    },
+    {
+      "name": "Portfolio",
+      "url": "https://adawat-portfolio.vercel.app/",
+      "timeout_s": 30,
+      "slo_availability": 0.995,
+      "slo_latency_ms": 1500,
+      "note": "Static site on Vercel."
+    }
+  ]
+}
