@@ -5,7 +5,7 @@ GitHub Actions job probes each endpoint about every 30 minutes, turns the histor
 SLIs, SLO compliance and error budgets, and publishes a static dashboard to GitHub Pages.
 
 ```
-GitHub Actions (cron */30)
+GitHub Actions (cron 7,37 * * * *)
   ├─ test      pytest: probe, SLO maths, tag audit (no network, no AWS account)
   └─ probe     restore history (Actions cache)
                → probe.py      GET each endpoint, 1 JSON line per result

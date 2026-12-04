@@ -2,7 +2,7 @@ name: probe
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # best effort: GitHub can delay scheduled runs
+    - cron: "7,37 * * * *"   # every 30 min, off the busy :00/:30 marks; GitHub may still delay runs
   workflow_dispatch:
   push:
     branches: [main]
