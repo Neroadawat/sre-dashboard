@@ -11,6 +11,7 @@ from probe import load_endpoints
 
 ALERT_AFTER = 2  # consecutive failed probes before we call it an incident (filters one-off blips)
 BANGKOK = timezone(timedelta(hours=7))
+STALE_AFTER_MIN = 90  # three missed probes in a row
 
 
 def read_history(path):
@@ -245,7 +246,7 @@ svg{width:100%;height:auto;display:block}line.base{stroke:var(--line)}.slo{strok
 .lat{fill:none;stroke:#90a4ba;stroke-width:1.2}.fast{fill:var(--accent)}.slow{fill:var(--warn)}.fail{fill:var(--bad)}.axis{font-size:10px;fill:var(--muted)}
 .note{font-size:13px;color:var(--muted);margin:8px 0 0}.err{font-size:13px;color:var(--bad);margin:4px 0 0}.empty{color:var(--muted)}
 section.method{margin-top:26px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 20px 14px;font-size:14px}
-section.method h2{font-size:17px}section.method li{margin:3px 0}
+.stale{background:#fff4e5;border:1px solid var(--warn);color:#7a4a00;border-radius:10px;padding:10px 14px;margin:0 0 16px}section.method h2{font-size:17px}section.method li{margin:3px 0}
 .days{display:flex;gap:3px;margin:6px 0 0}.days i{flex:1;height:16px;border-radius:3px;background:var(--line)}
 .days .good{background:var(--ok)}.days .warn{background:var(--warn)}.days .bad{background:var(--bad)}.days-cap{font-size:11px;color:var(--muted);margin:2px 0 8px}
 .tablewrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600}code{background:#eef1f5;padding:1px 5px;border-radius:4px}
@@ -262,6 +263,7 @@ def render(summaries, now, window_days, skipped):
 <title>Service health &amp; SLOs</title><style>{CSS}</style></head><body><main>
 <h1>Service health &amp; SLOs</h1>
 <p class="lead">Synthetic checks of projects I've built, measured from outside like a user. Updated {now.astimezone(BANGKOK).strftime('%d %b %Y %H:%M')} (UTC+7).</p>
+<p id="stale" class="stale" data-generated="{now.isoformat(timespec='seconds')}" hidden></p>
 <div class="summary">
  <div><b>{up}/{len(summaries)}</b><span>up at last check</span></div>
  <div><b>{meeting}/{len(summaries)}</b><span>meeting availability SLO</span></div>
@@ -276,7 +278,19 @@ def render(summaries, now, window_days, skipped):
 <li><b>Error budget</b> = (1 − SLO) × probes: how many failures the target allows. With few samples, a single failure can use all of it.</li>
 <li>An incident is flagged after {ALERT_AFTER} failed probes in a row, once per incident, so a single blip does not page anyone.</li>
 <li>Limits: one probe location, one request per run, so short outages between runs are missed. Probes on a sleeping free-tier service measure cold starts.</li>{skipped_note}
-</ul></section></main></body></html>"""
+</ul></section></main>
+<script>
+// The page is static, so the browser checks its own age: if the probe job stops,
+// visitors see that the numbers are old instead of trusting them.
+(function () {{
+  var el = document.getElementById("stale");
+  var minutes = (Date.now() - Date.parse(el.dataset.generated)) / 60000;
+  if (minutes > {STALE_AFTER_MIN}) {{
+    el.textContent = "Data is " + Math.round(minutes / 60 * 10) / 10 + " hours old. The probe job may have stopped, so these numbers may not reflect current health.";
+    el.hidden = false;
+  }}
+}})();
+</script></body></html>"""
 
 
 def main(argv=None):

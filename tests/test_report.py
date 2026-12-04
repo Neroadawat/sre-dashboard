@@ -113,3 +113,11 @@ def test_page_shows_incident_log(tmp_path):
     page = (tmp_path / "site" / "index.html").read_text(encoding="utf-8")
     assert code == 1                                  # new incident -> CI run goes red
     assert "Incident log" in page and "ongoing" in page and "TimeoutError" in page
+
+
+def test_page_carries_its_generation_time_for_the_staleness_banner(tmp_path):
+    endpoints = tmp_path / "e.json"
+    endpoints.write_text(json.dumps({"endpoints": [EP]}), encoding="utf-8")
+    report.main(["--endpoints", str(endpoints), "--history", str(tmp_path / "none.jsonl"), "--out", str(tmp_path / "site")])
+    page = (tmp_path / "site" / "index.html").read_text(encoding="utf-8")
+    assert 'id="stale"' in page and "data-generated=" in page and f"> {report.STALE_AFTER_MIN})" in page

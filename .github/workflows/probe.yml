@@ -79,3 +79,37 @@ jobs:
         run: |
           echo "::error::An endpoint failed 2 probes in a row. See the dashboard."
           exit 1
+
+  # Fallback scheduler. GitHub's cron is best effort and did not fire at all for this
+  # repo's first hours, so each run queues the next one ~30 minutes later. It stands
+  # down when cron is working or when another run is already in flight, so at most
+  # one chain exists.
+  schedule-next:
+    needs: probe
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Wait before the next probe
+        run: sleep 1500
+      - name: Dispatch the next run unless cron or another run covers it
+        run: |
+          others=$(gh run list -R "$REPO" --workflow probe.yml --limit 30 --json databaseId,status \
+            --jq "[.[] | select(.databaseId != $RUN_ID and .status != \"completed\")] | length")
+          last_cron=$(gh run list -R "$REPO" --workflow probe.yml --event schedule --limit 1 \
+            --json createdAt --jq '.[0].createdAt // empty')
+          if [ "$others" -gt 0 ]; then
+            echo "Another probe run is in flight; it will keep the chain going."; exit 0
+          fi
+          if [ -n "$last_cron" ] && [ $(( $(date +%s) - $(date -d "$last_cron" +%s) )) -lt 2400 ]; then
+            echo "Cron ran at $last_cron, so the fallback stands down."; exit 0
+          fi
+          gh workflow run probe.yml -R "$REPO" --ref main
+          echo "Dispatched the next probe run."

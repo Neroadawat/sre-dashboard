@@ -12,6 +12,8 @@ GitHub Actions (cron 7,37 * * * *)
                → report.py     SLIs, error budget, incident check → site/index.html + data.json
                → save history  → deploy to GitHub Pages
                → red run if an endpoint just failed twice in a row (GitHub emails the owner)
+  └─ schedule-next  wait 25 min → dispatch the next run, unless cron ran recently
+                    or another run is already in flight (fallback scheduler)
 ```
 
 ## What is measured
@@ -33,6 +35,16 @@ GitHub Actions (cron 7,37 * * * *)
 Limits: one probe location and one request per run, so outages shorter than the interval are
 missed; GitHub may delay scheduled runs; the Actions cache is evicted after 7 days without use,
 which would restart the history.
+
+## Keeping the monitor itself honest
+
+- **Fallback scheduler.** GitHub's cron is best effort, and in this repo's first hours it did not
+  fire at all. Each run therefore ends with a job that waits 25 minutes and dispatches the next
+  run. It stands down if a cron run happened in the last 40 minutes or another run is already in
+  flight, so there is never more than one chain.
+- **Staleness banner.** The page records when it was generated, and the browser shows a warning
+  if that is more than 90 minutes ago (three missed probes), so a stopped monitor cannot look
+  healthy.
 
 ## Run locally
 
