@@ -81,3 +81,35 @@ def test_end_to_end_writes_valid_site(tmp_path):
     assert code == 0
     assert "<script>x</script>" not in page and "&lt;script&gt;" in page  # names are escaped
     assert data["endpoints"][0]["failures"] == 1
+
+
+def test_incidents_need_two_failures_in_a_row_and_track_recovery():
+    mine = [sample(100), sample(90, ok=False), sample(80),                       # blip: not an incident
+            sample(70, ok=False), sample(60, ok=False), sample(50, ok=False),    # incident, 3 failed probes
+            sample(40), sample(20, ok=False), sample(10, ok=False)]              # ongoing incident
+    found = report.find_incidents("API", mine)
+    assert [(i["failed_probes"], i["recovered"] is not None) for i in found] == [(3, True), (2, False)]
+    assert found[0]["recovered"] == mine[6]["ts"]
+
+
+def test_daily_availability_buckets_by_bangkok_day():
+    # NOW is 19:00 in Bangkok; a probe 20 hours earlier falls on the previous Bangkok day
+    mine = [sample(60 * 20, ok=False), sample(30), sample(0, ok=False)]
+    days = report.daily(mine, NOW, days=3)
+    assert [d["date"] for d in days] == ["2026-12-02", "2026-12-03", "2026-12-04"]
+    assert [d["samples"] for d in days] == [0, 1, 2]
+    assert days[0]["availability"] is None and days[1]["availability"] == 0.0 and days[2]["availability"] == 0.5
+
+
+def test_page_shows_incident_log(tmp_path):
+    endpoints = tmp_path / "e.json"
+    endpoints.write_text(json.dumps({"endpoints": [EP]}), encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    lines = [dict(ts=(now - timedelta(minutes=m)).isoformat(), name="API", ok=False, status=None, ms=30000,
+                  error="TimeoutError: timed out") for m in (60, 30)]
+    (tmp_path / "h.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n", encoding="utf-8")
+    code = report.main(["--endpoints", str(endpoints), "--history", str(tmp_path / "h.jsonl"),
+                        "--out", str(tmp_path / "site"), "--fail-on-new-incident"])
+    page = (tmp_path / "site" / "index.html").read_text(encoding="utf-8")
+    assert code == 1                                  # new incident -> CI run goes red
+    assert "Incident log" in page and "ongoing" in page and "TimeoutError" in page

@@ -38,6 +38,37 @@ def percentile(values, p):
     return ordered[rank - 1]
 
 
+def find_incidents(name, mine):
+    """Group consecutive failed probes. Only runs of ALERT_AFTER or more count as incidents;
+    "recovered" is the first passing probe afterwards (None while still failing)."""
+    found, run = [], []
+    for s in mine + [None]:
+        if s is not None and not s["ok"]:
+            run.append(s)
+            continue
+        if len(run) >= ALERT_AFTER:
+            found.append({"name": name, "start": run[0]["ts"], "recovered": s["ts"] if s else None,
+                          "failed_probes": len(run), "error": run[-1]["error"]})
+        run = []
+    return found
+
+
+def daily(mine, now, days=14):
+    """Availability per Bangkok calendar day for the last `days` days (None = no probes)."""
+    buckets = {}
+    for s in mine:
+        day = s["_t"].astimezone(BANGKOK).date()
+        good, total = buckets.get(day, (0, 0))
+        buckets[day] = (good + bool(s["ok"]), total + 1)
+    today = now.astimezone(BANGKOK).date()
+    out = []
+    for offset in range(days - 1, -1, -1):
+        day = today - timedelta(days=offset)
+        good, total = buckets.get(day, (0, 0))
+        out.append({"date": day.isoformat(), "samples": total, "availability": good / total if total else None})
+    return out
+
+
 def summarize(endpoint, samples, now, window_days):
     since = now - timedelta(days=window_days)
     mine = sorted((s for s in samples if s["name"] == endpoint["name"] and s["_t"] >= since), key=lambda s: s["_t"])
@@ -74,6 +105,8 @@ def summarize(endpoint, samples, now, window_days):
         "error_budget_remaining": budget_left,
         "consecutive_failures": streak,
         "new_incident": streak == ALERT_AFTER,
+        "incidents": find_incidents(endpoint["name"], mine),
+        "daily": daily(mine, now),
         "last": {k: mine[-1][k] for k in ("ts", "ok", "status", "ms", "error")} if mine else None,
         "points": [{"ts": s["ts"], "ok": s["ok"], "ms": s["ms"]} for s in mine],
     }
@@ -125,6 +158,39 @@ def chart(points, slo_ms, width=640, height=130):
 <polyline class="lat" points="{line}"/>{''.join(dots)}</svg>"""
 
 
+def strip(days, slo):
+    cells = []
+    for d in days:
+        a = d["availability"]
+        cls = "none" if a is None else "good" if a >= slo else "warn" if a >= 0.9 else "bad"
+        label = f"{d['date']}: " + ("no data" if a is None else f"{a * 100:.1f}% of {d['samples']} probes")
+        cells.append(f'<i class="{cls}" title="{html.escape(label)}"></i>')
+    return f'<div class="days" aria-label="Daily availability, last {len(days)} days">{"".join(cells)}</div><p class="days-cap">Last {len(days)} days (one block per day, UTC+7)</p>'
+
+
+def duration(start, end, now):
+    stop = datetime.fromisoformat(end) if end else now
+    minutes = round((stop - datetime.fromisoformat(start)).total_seconds() / 60)
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
+ONGOING = '<b class="miss">ongoing</b>'
+
+
+def incident_log(summaries, now):
+    rows = sorted((i for s in summaries for i in s["incidents"]), key=lambda i: i["start"], reverse=True)
+    if not rows:
+        return '<p class="empty">No incidents recorded in this window (an incident = 2+ failed probes in a row).</p>'
+    body = "".join(
+        f"<tr><td>{html.escape(i['name'])}</td><td>{local(i['start'])}</td>"
+        f"<td>{local(i['recovered']) if i['recovered'] else ONGOING}</td>"
+        f"<td>{duration(i['start'], i['recovered'], now)}</td><td>{i['failed_probes']}</td>"
+        f"<td>{html.escape(i['error'] or '')}</td></tr>" for i in rows)
+    return ("<div class=\"tablewrap\"><table><thead><tr><th>Endpoint</th><th>Started</th><th>Recovered</th><th>Duration (approx.)</th>"
+            f"<th>Failed probes</th><th>Last error</th></tr></thead><tbody>{body}</tbody></table></div>"
+            "<p class=\"days-cap\">Duration is measured between probes, so it can be off by up to one probe interval.</p>")
+
+
 def card(s):
     last = s["last"]
     if last is None:
@@ -154,6 +220,7 @@ def card(s):
 </div>
 <div class="budget"><span>Error budget: {s['failures']} of {s['allowed_failures']:g} allowed failures used — <b>{budget_text}</b></span>
  <div class="bar"><i class="{budget_cls}" style="width:{budget_w:.0f}%"></i></div></div>
+{strip(s['daily'], s['slo_availability'])}
 {chart(s['points'], s['slo_latency_ms'])}
 <p class="note">{html.escape(s['note'])}</p>{error}
 </article>"""
@@ -178,7 +245,10 @@ svg{width:100%;height:auto;display:block}line.base{stroke:var(--line)}.slo{strok
 .lat{fill:none;stroke:#90a4ba;stroke-width:1.2}.fast{fill:var(--accent)}.slow{fill:var(--warn)}.fail{fill:var(--bad)}.axis{font-size:10px;fill:var(--muted)}
 .note{font-size:13px;color:var(--muted);margin:8px 0 0}.err{font-size:13px;color:var(--bad);margin:4px 0 0}.empty{color:var(--muted)}
 section.method{margin-top:26px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px 20px 14px;font-size:14px}
-section.method h2{font-size:17px}section.method li{margin:3px 0}code{background:#eef1f5;padding:1px 5px;border-radius:4px}
+section.method h2{font-size:17px}section.method li{margin:3px 0}
+.days{display:flex;gap:3px;margin:6px 0 0}.days i{flex:1;height:16px;border-radius:3px;background:var(--line)}
+.days .good{background:var(--ok)}.days .warn{background:var(--warn)}.days .bad{background:var(--bad)}.days-cap{font-size:11px;color:var(--muted);margin:2px 0 8px}
+.tablewrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600}code{background:#eef1f5;padding:1px 5px;border-radius:4px}
 """
 
 
@@ -199,6 +269,7 @@ def render(summaries, now, window_days, skipped):
  <div><b>{local(since) if since else '—'}</b><span>data since</span></div>
 </div>
 <div class="grid">{''.join(card(s) for s in summaries)}</div>
+<section class="method"><h2>Incident log</h2>{incident_log(summaries, now)}</section>
 <section class="method"><h2>How this is measured</h2><ul>
 <li>A GitHub Actions job requests each URL about every 30 minutes (GitHub may delay scheduled runs). A probe passes only if the status is 200 and, for health endpoints, the JSON body says the service is healthy.</li>
 <li><b>Availability SLI</b> = passed probes ÷ all probes. <b>Latency SLI</b> = probes that passed <i>and</i> answered under the threshold ÷ all probes, judged against the same target.</li>
