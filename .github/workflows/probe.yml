@@ -6,23 +6,18 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:              # Dependabot and other PRs get tested before merge; they never probe or deploy
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:            # never let two runs write the history at the same time
-  group: probe
-  cancel-in-progress: false
 
 jobs:
   test:
     runs-on: ubuntu-24.04   # pinned on purpose: ubuntu-latest moving broke ROPA's CI
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -31,20 +26,28 @@ jobs:
 
   probe:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:            # never let two runs write the history at the same time
+      group: probe
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       # History lives in the Actions cache between runs (no commit per probe).
       - name: Restore probe history
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: data/history.jsonl
           key: history-${{ github.run_id }}
@@ -59,16 +62,16 @@ jobs:
         continue-on-error: true   # still publish the dashboard when an incident starts
 
       - name: Save probe history
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: data/history.jsonl
           key: history-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       # A red run makes GitHub email the repo owner: the alert. It fires once per incident.
       - name: Alert on new incident
